@@ -259,7 +259,7 @@ class FoundByHandCheck(unittest.TestCase):
         def solve(glbtol):
             local_tol = min(1e-8, glbtol)
         """
-        self.assertEqual(compare(old, new, in_tests=False, path="pkg/solve.py"), [])
+        self.assertEqual(compare(old, new), [])
 
 if __name__ == "__main__":
     unittest.main()

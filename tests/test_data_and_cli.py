@@ -8,7 +8,7 @@ import tempfile
 import unittest
 import zipfile
 
-from tests import support  # noqa: F401  (puts src on the path)
+from tests.support import Repository
 
 from movednumbers.cli import main
 from movednumbers.datafiles import compare_data, is_reference_data
@@ -88,47 +88,26 @@ class DataFiles(unittest.TestCase):
                      "package.json", "pkg/config.json", "tests/test_a.py", "logo.png"]:
             self.assertFalse(is_reference_data(path), path)
 
+    def test_a_very_large_file_that_only_gained_a_final_newline(self):
+        big = b"[" + b"1.25, " * 800_000 + b"1.25]"
+        self.assertEqual(compare_data("tests/a.json", big, big + b"\n"), [])
+        self.assertEqual(len(compare_data("tests/a.json", big, big.replace(b"1.25]", b"1.35]"))), 1)
 
-class CommandLine(unittest.TestCase):
-    def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.root = self.directory.name
-        self.git("init", "-q")
-        self.write("tests/test_a.py", "def test_a():\n    assert f() == 1.5\n")
-        self.write("tests/data/ref.csv", "0,1.0\n")
-        self.write("pkg.py", "def f():\n    return 1.5\n")
+
+class CommandLine(Repository):
+    def test_only_what_a_test_accepts_is_reported(self):
+        line = "tol = {}\nroot(f, x0, xtol={})\n"
+        paths = ["solve.py", "helpers/testsuite/checks.py", "MyTests/checks.py"]
+        for path in paths:
+            self.write("lib/" + path, line.format("1e-9", "1e-9"))
         self.commit()
-
-    def tearDown(self):
-        self.directory.cleanup()
-
-    def git(self, *args):
-        subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-             "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
-            cwd=self.root, check=True, capture_output=True,
-        )
-
-    def write(self, path, text):
-        full = os.path.join(self.root, path)
-        os.makedirs(os.path.dirname(full), exist_ok=True)
-        with open(full, "w") as handle:
-            handle.write(text)
-
-    def commit(self):
-        self.git("add", ".")
-        self.git("commit", "-qm", "c")
-
-    def run_tool(self, *args):
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = main(["--repo", self.root, *args])
-        return code, out.getvalue(), err.getvalue()
-
-    def change_both(self):
-        self.write("tests/test_a.py", "def test_a():\n    assert f() == 1.75\n")
-        self.write("tests/data/ref.csv", "0,2.0\n")
-        self.write("pkg.py", "def f():\n    return 1.75\n")
+        for path in paths:
+            self.write("lib/" + path, line.format("1e-3", "1e-3"))
+        code, out, _ = self.run_tool("--format", "json")
+        report = json.loads(out)
+        self.assertEqual(code, 1)
+        self.assertEqual({f["file"] for f in report["findings"]}, {"lib/" + p for p in paths[1:]})
+        self.assertEqual(report["source_files_changed"], 1)
 
     def test_no_change(self):
         code, out, _ = self.run_tool()

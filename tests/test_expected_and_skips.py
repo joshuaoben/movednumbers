@@ -54,7 +54,7 @@ class ExpectedValues(unittest.TestCase):
         found = compare(
             body("r = f(10)", "assert r == 4.0"), body("r = f(20)", "assert r == 8.0")
         )
-        self.assertIn("inputs may differ", found[0].note)
+        self.assertIn("inputs may differ", found[0].explained)
 
     def test_quiet_cases(self):
         for old, new in [
@@ -117,6 +117,54 @@ class Skips(unittest.TestCase):
         ]:
             with self.subTest(new=new):
                 self.assertEqual(compare(old, new), [])
+
+
+class SameThingSaidAnotherWay(unittest.TestCase):
+    def test_a_skip_that_applies_to_the_same_runs(self):
+        body = "{}\ndef test_a():\n    assert f() == 1\n"
+        for old, new in [
+            ("@unittest.skipIf(OLD, 'why')", "@pytest.mark.skipif(OLD, reason='why')"),
+            ("@pytest.mark.skipif(not which('bader'), reason='none')",
+             "@pytest.mark.skipif(not shutil.which('bader'), reason='none')"),
+            ("@pytest.mark.skipif(netCDF4 is None or True, reason='a')",
+             "@pytest.mark.skipif(netCDF4 is None, reason='b')"),
+        ]:
+            with self.subTest(old=old):
+                self.assertEqual(compare(body.format(old), body.format(new)), [])
+
+    def test_a_skip_that_applies_to_more_runs(self):
+        body = "{}\ndef test_a():\n    assert f() == 1\n"
+        for old, new in [
+            ("@unittest.skipIf(OLD, 'why')", "@pytest.mark.skipif(OLD or MAC, reason='why')"),
+            ("@pytest.mark.skipif(which('a') is None, reason='x')",
+             "@pytest.mark.skipif(which('b') is None, reason='x')"),
+            ("@pytest.mark.skipif(a is None, reason='x')",
+             "@pytest.mark.skipif(a is None or True, reason='x')"),
+        ]:
+            with self.subTest(old=old):
+                self.assertEqual([k for k, _ in summary(compare(body.format(old), body.format(new)))],
+                                 ["skip"])
+
+    def test_printed_output_with_the_same_numbers(self):
+        body = "expected = '''ENCUT = {}\nSIGMA = 0.05\nNSW = 99\n'''\n"
+        self.assertEqual(compare(body.format("500"), body.format("500.0")), [])
+        self.assertEqual([k for k, _ in summary(compare(body.format("500"), body.format("500.1")))],
+                         ["expected-value"])
+
+    def test_a_message_escaped_for_matching(self):
+        body = "def test_a():\n    expected_message = {}\n    check(expected_message)\n"
+        self.assertEqual(compare(body.format("'version 0.5'"), body.format("re.escape('version 0.5')")), [])
+
+    def test_a_labelled_table_that_gains_a_row(self):
+        body = "constants_reference = ({})\n"
+        old = "('calorie', 4.184), ('k', 0.0083)"
+        self.assertEqual(compare(body.format(old), body.format("('calorie', 4.184), ('new', 1.0), ('k', 0.0083)")), [])
+        self.assertEqual(
+            [k for k, _ in summary(compare(body.format(old), body.format("('calorie', 4.2), ('new', 1.0), ('k', 0.0083)")))],
+            ["expected-value"])
+        self.assertEqual(
+            [k for k, _ in summary(compare("expected = [[1, 2], [3, 4]]\n", "expected = [[1, 2], [3, 4], [5, 6]]\n"))],
+            ["expected-value"])
 
 
 if __name__ == "__main__":

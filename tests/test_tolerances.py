@@ -102,12 +102,6 @@ class Looser(unittest.TestCase):
         found = compare(template.format("1e-9"), template.format("1e-2"))
         self.assertEqual(summary(found), [("tolerance", "looser")])
 
-    def test_solver_tolerance_in_library_code(self):
-        template = "def solve(f):\n    return root(f, x0, xtol={})\n"
-        found = compare(template.format("1e-12"), template.format("1e-3"), in_tests=False,
-                        path="pkg/solve.py")
-        self.assertEqual(summary(found), [("tolerance", "looser")])
-
 
 class NotFlagged(unittest.TestCase):
     def assert_quiet(self, old, new, **kwargs):
@@ -154,9 +148,6 @@ class NotFlagged(unittest.TestCase):
         old = "def test_a():\n    check_close(f(), y, rtol=1e-12)\n"
         new = "import os\n\n\ndef test_a():\n    check_close(\n        f(), y,\n        rtol=1e-12,\n    )\n"
         self.assert_quiet(old, new)
-
-    def test_library_constant_that_is_not_a_tolerance(self):
-        self.assert_quiet("eps = 1e-8\n", "eps = 1e-5\n", in_tests=False, path="pkg/a.py")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # movednumbers
 
-A test suite can pass because the code is right, or because the change also moved what counts as right. `movednumbers` reads a git change and reports the second kind: a tolerance widened, an expected value rewritten, a reference file regenerated, or a check switched off. It is meant for research code, and especially for reviewing changes written by a coding agent.
+A test suite can pass because the code is right, or because the change also moved what counts as right. `movednumbers` reads a git change and reports the second kind: a tolerance widened, an expected value rewritten, a reference file regenerated, or a check switched off. It is meant for research code, and especially for reviewing changes written by a coding agent. To have the agent run it and explain each number it moved, copy [this short section](agents/moved-numbers.md) into the instructions it reads.
 
 It compares the Python syntax trees before and after the change, so it follows a tolerance held in a named constant and ignores reformatting. It never imports or runs the code it reads, needs no model and has no dependencies beyond Python 3.10 and git.
 
@@ -13,12 +13,19 @@ pip install .
 movednumbers                      # working tree against HEAD
 movednumbers --staged             # what is about to be committed
 movednumbers main...HEAD          # a branch since it left main
+movednumbers --all                # count the second list described below
 movednumbers --format json main..HEAD
 ```
 
 Exit status is 0 when nothing is found, 1 when there are findings (`--exit-zero` turns that into 0) and 2 when something could not be checked. A new file that git does not track yet has no earlier version and is not examined.
 
 Each finding gives the file, line, old value, new value, direction and the reason it matters. The direction is `looser`, `changed`, `disabled`, or `unknown` when the value cannot be worked out without running the code.
+
+## Two lists
+
+A changed answer often has its reason in the same change. When a test's inputs, or a fixture or helper it uses, changed too, when a written answer is now computed, when the same number is written with fewer digits, or when a removed data file is no longer named by any Python file, the finding goes to a second list, under "Also changed, with a likely reason in the same change", and the reason is named.
+
+The second list does not fail a run unless you pass `--all`. That keeps the first list short enough to read, and it has a cost: a change that moves an input and its answer together will pass by default, so read both lists when you review a large change.
 
 ## What it reports
 
@@ -43,34 +50,39 @@ A tightened tolerance is not reported. Neither is reformatting, reordering or ad
 - Languages other than Python.
 - Whether a new value is correct. A changed reference is often a real bug fix. The finding tells a reviewer to look and to ask why.
 
-When the inputs of a test change together with its answer, the finding says so, and when the answer also changes size it is treated as a different test and left out.
+Some more precise limits:
+
+- Only tests and reference data are compared. A tolerance inside the library itself is not.
+- Answers that are one line of text, or true and false, are not compared in Python tests.
+- NetCDF, HDF5, FITS and the other binary formats named above are reported as changed, without saying how.
+- Reordered rows in an npy file or a JSON list are reported, because order can matter there.
+- A retargeted symbolic link, the contents of a submodule, and a file that was renamed and mostly rewritten are not followed.
 
 ## Other tools
 
-[TestSeal](https://pypi.org/project/testseal/) (Apache-2.0) also reviews test changes. It covers things this tool does not, including removed assertions, broad exception handlers, newly mocked subjects and regenerated snapshot files, and it flags a wider `rel`, `abs`, `rtol`, `atol`, `delta` or `places` when the value is written as a number at the call. Going by the source of version 1.0.1, it does not follow tolerances held in named constants and does not look at changed expected values or numeric reference data, which is what this tool is for. The two can run side by side.
+Several tools read a change and flag weakened tests, and some go further than this one in other directions. [test-tamper-guard](https://github.com/rajib2k5/test-tamper-guard), [checkwash](https://github.com/taipei49314/checkwash), [AssertGuard](https://github.com/BilalSajid202/AssertGuard) and [TestSeal](https://github.com/satwiksps/testseal) also look for removed or weakened assertions, which this tool does not. [agent-pr-guard](https://github.com/AndyTuttle12/agent-pr-guard) reads its own settings from the base branch, so a change cannot relax them. [goalline](https://github.com/intikhab49/goalline) runs the old tests against the new code, which finds changes that reading alone cannot.
+
+What this tool adds is the numbers. In December 2026, among 17 such tools tried on small examples, none compared the numbers inside a regenerated reference file to say how far they moved, and none, without running the code, followed both tolerances and expected values held in named constants. It works well beside any of them.
 
 [Plainwing](https://www.npmjs.com/package/plainwing) is a source-available tool that I co-own, which checks an agent's claims by rerunning tests and planting faults. This project is separate and shares no code with it.
 
 ## Tried on real history
 
-The tool was run on the public history of [SciPy](https://github.com/scipy/scipy) (up to `0fa3c5476`), [Astropy](https://github.com/astropy/astropy) (up to `859c5de84`) and [lmfit-py](https://github.com/lmfit/lmfit-py) (up to `6d26a15`) in December 2026.
+Version 0.1.0 read 1,000 past changes from each of six projects that played no part in its development: Cartopy, HyperSpy, Lightkurve, MDTraj, QuTiP and Satpy. It read all 6,000 without an error, and 178 of them (one in 34) had something on the first list.
 
-**Volume.** On the 1,200 newest non-merge commits of each, 3,600 in all, it raised 453 findings in 137 commits and failed on none. 283 findings are new or changed skips. The other 170, in 54 commits, are tolerances, expected values, assertion limits and reference data. 17 files were reported as unreadable, each with a syntax error in one of its two versions.
-
-**Accuracy.** 64 findings were drawn by a fixed random seed from 1,800 commits that had played no part in development (up to 15 of each kind, at most 3 from one commit) and each was read against its commit. 52 correctly described a change in what the test accepts and 12 were wrong.
+Of its reports, 99 were drawn at random, up to 20 of each kind, and checked against the full commit:
 
 | Kind | Right |
 | --- | --- |
-| Tolerance at a call | 14 of 15 |
-| Tolerance held in a name | 11 of 13 |
-| Limit in an assertion | 1 of 1 |
-| Expected value | 8 of 15 |
-| Reference data | 4 of 5 |
-| Skip | 14 of 15 |
+| Tolerances and limits | 34 of 39 |
+| Reference data | 15 of 20 |
+| Expected values | 13 of 20 |
+| Skips | 11 of 20 |
+| All | 73 of 99 |
 
-The causes of 9 of the 12 wrong findings have since been fixed. The figures above are from before those fixes and have not been measured again on new commits. The other 3 have one cause: an expression was rewritten in a way that leaves its value the same, and the tool cannot tell that without running the code. How many changes the tool misses has not been measured.
+The usual mistakes are a skip condition rewritten with the same meaning, a reference file moved into an archive, and an answer that changed because its input did. Of 16 reports checked from the second list, 4 belonged on the first.
 
-**Reference data.** On 70 commits of SciPy and Astropy that modified or removed reference data there were 56 findings. A second comparison, written separately, confirmed 24 removed files and 29 sets of moved numbers. One file was reported without being compared, and two findings were changes only to line numbers and paths in a text report.
+In a separate test, 204 numbers in the tests and reference data of the same projects were moved on purpose. 190 were reported and 2 went to the second list. Of the other 12, 11 set up a test and are not its answer, and one was a real miss: an expected array in a `parametrize` row. None of 122 harmless edits raised a report.
 
 ## Development
 

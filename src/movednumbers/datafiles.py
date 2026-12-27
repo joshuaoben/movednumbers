@@ -5,12 +5,14 @@ from __future__ import annotations
 import ast
 import difflib
 import gzip
+import hashlib
 import io
 import json
 import math
 import re
 import struct
 import zipfile
+import zlib
 from collections import Counter
 from pathlib import PurePosixPath
 
@@ -30,11 +32,15 @@ _IMAGE_DIRS = {"baseline", "baselines", "baseline_images", "expected", "golden",
 _DATA_NAME = re.compile(r"(^|[_\-.])(reference|expected|golden|baseline|truth)([_\-.]|$)", re.I)
 _NOT_DATA = re.compile(
     r"^(requirements.*\.txt|cmakelists\.txt|manifest.*|license.*|readme.*|package(-lock)?\.json|"
-    r"tsconfig.*\.json|.*lock\.json|constraints.*\.txt|sources\.txt|top_level\.txt)$",
+    r"tsconfig.*\.json|.*lock\.json|constraints.*\.txt|sources\.(txt|json)|top_level\.txt)$",
     re.I,
 )
-_SPLIT = re.compile(r"[,;\t ]+")
-MAX_BYTES = 4_000_000
+_SPLIT = re.compile(r"[,;|=\t ]+")
+_FORTRAN = re.compile(r"^[-+]?(\d+\.?\d*|\.\d+)[dD][-+]?\d+$")
+_WITH_UNIT = re.compile(r"^([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)(%|[A-Za-z]{1,3})$")
+_LFS = b"version https://git-lfs.github.com/spec/"
+_MANY_PAIRS = 4_000_000
+MAX_BYTES = 64_000_000
 
 
 def suffix_of(path: str) -> str:
@@ -69,12 +75,18 @@ def compare_data(path: str, old: bytes, new: bytes | None) -> list:
         return [_finding(path, 0, "file present", "file removed")]
     if old == new:
         return []
+    if old.startswith(_LFS) or new.startswith(_LFS):
+        if _stored_id(old) == _stored_id(new):
+            return []
+        return [_opaque(path, old, new, "stored with Git LFS, so its contents are not in this repository")]
     suffix = suffix_of(path)
     if suffix not in PARSED_TYPES:
         return [_opaque(path, old, new, "contents not compared for this file type")]
     try:
         if path.lower().endswith(".gz"):
             old, new = _gunzip(old), _gunzip(new)
+        if suffix in TEXT_TYPES | {".json"} and old.rstrip() == new.rstrip():
+            return []
         if max(len(old), len(new)) > MAX_BYTES:
             return [_opaque(path, old, new, "too large to compare")]
         if suffix in TEXT_TYPES:
@@ -84,14 +96,24 @@ def compare_data(path: str, old: bytes, new: bytes | None) -> list:
         if suffix == ".npy":
             return _compare_arrays(path, {"": _read_npy(old)}, {"": _read_npy(new)})
         return _compare_arrays(path, _read_npz(old), _read_npz(new))
-    except (Unreadable, ValueError, OSError, EOFError, RecursionError, KeyError, struct.error,
-            zipfile.BadZipFile, SyntaxError) as error:
+    except (Unreadable, ValueError, OSError, EOFError, RecursionError, LookupError, TypeError,
+            ArithmeticError, MemoryError, struct.error, zipfile.BadZipFile, zlib.error,
+            SyntaxError) as error:
         reason = str(error) if isinstance(error, Unreadable) else type(error).__name__
         return [_opaque(path, old, new, f"contents could not be read ({reason})")]
 
 
-def _finding(path, line, old, new, note="", direction="changed") -> Finding:
-    return Finding(path, line, "reference-data", direction, old, new, note=note)
+def _stored_id(data: bytes) -> str:
+    """The content hash of a file, read from the pointer when Git LFS holds it."""
+    if data.startswith(_LFS):
+        found = re.search(rb"oid sha256:([0-9a-f]{64})", data)
+        return found.group(1).decode() if found else repr(data)
+    return hashlib.sha256(data).hexdigest()
+
+
+def _finding(path, line, old, new, note="", direction="changed", explained="") -> Finding:
+    return Finding(path, line, "reference-data", direction, old, new, note=note,
+                   explained=explained)
 
 
 def _opaque(path, old, new, note) -> Finding:
@@ -105,8 +127,11 @@ def _gunzip(data: bytes) -> bytes:
 
 
 def _number(token: str):
+    token = token.strip("[](){}\"'")
+    if _FORTRAN.match(token):
+        token = re.sub("[dD]", "e", token)
     try:
-        return float(token.strip("[](){}\"'"))
+        return float(token)
     except ValueError:
         return None
 
@@ -117,7 +142,11 @@ def _tokens(line: str):
         if not token:
             continue
         value = _number(token)
-        if value is None:
+        united = _WITH_UNIT.match(token) if value is None else None
+        if united:
+            numeric.append(float(united[1]))
+            words.append(united[2])
+        elif value is None:
             words.append(token)
         else:
             numeric.append(value)
@@ -137,6 +166,24 @@ def _rows(data: bytes) -> list:
 def _key(tokens) -> tuple:
     numeric, words = tokens
     return (tuple("nan" if v != v else v for v in numeric), tuple(words))
+
+
+def _matching_rows(old: list, new: list) -> list:
+    """Pair rows with the same words and width, as (old index, new index, length)."""
+    if old == new:
+        return [(0, 0, len(old))]
+    if len(old) * len(new) <= _MANY_PAIRS:
+        return difflib.SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks()
+    waiting: dict = {}
+    for index, shape in enumerate(new):
+        waiting.setdefault(shape, []).append(index)
+    followers = {shape: iter(indexes) for shape, indexes in waiting.items()}
+    pairs = []
+    for index, shape in enumerate(old):
+        partner = next(followers.get(shape, iter(())), None)
+        if partner is not None:
+            pairs.append((index, partner, 1))
+    return pairs
 
 
 def _compare_text(path: str, old: bytes, new: bytes) -> list:
@@ -162,12 +209,12 @@ def _compare_text(path: str, old: bytes, new: bytes) -> list:
     old_left = [old_rows[i] for i in gone]
     new_left = [new_rows[i] for i in fresh]
     before, after, line, unmatched = [], [], 0, 0
-    matcher = difflib.SequenceMatcher(
-        None, [tuple(t[1]) + (len(t[0]),) for _, _, t in old_left],
-        [tuple(t[1]) + (len(t[0]),) for _, _, t in new_left], autojunk=False,
+    blocks = _matching_rows(
+        [tuple(t[1]) + (len(t[0]),) for _, _, t in old_left],
+        [tuple(t[1]) + (len(t[0]),) for _, _, t in new_left],
     )
     paired = 0
-    for a, b, size in matcher.get_matching_blocks():
+    for a, b, size in blocks:
         for offset in range(size):
             old_numbers = old_left[a + offset][2][0]
             number, _, (new_numbers, _) = new_left[b + offset]
@@ -177,7 +224,7 @@ def _compare_text(path: str, old: bytes, new: bytes) -> list:
                 after.extend(new_numbers)
                 line = line or number
     unmatched = sum(1 for _, _, (numeric, _) in old_left if numeric) - sum(
-        1 for a, _, size in matcher.get_matching_blocks()
+        1 for a, _, size in blocks
         for offset in range(size) if old_left[a + offset][2][0]
     )
     if not before and not unmatched:
@@ -202,19 +249,37 @@ def _leaves(value, prefix, out) -> None:
         out[prefix] = value
 
 
+def _is_answer(value) -> bool:
+    return isinstance(value, (bool, int, float)) or (
+        isinstance(value, str) and _number(value) is not None
+    )
+
+
 _HASH = re.compile(r"^[0-9a-f]{32,128}$", re.I)
+
+
+def _read_json(data: bytes):
+    try:
+        return json.loads(data)
+    except json.JSONDecodeError:  # commas before a closing bracket are a common slip
+        return json.loads(re.sub(rb",(\s*[\]}])", rb"\1", data))
 
 
 def _compare_json(path: str, old: bytes, new: bytes) -> list:
     old_leaves: dict = {}
     new_leaves: dict = {}
-    _leaves(json.loads(old), "$", old_leaves)
-    _leaves(json.loads(new), "$", new_leaves)
-    before, after, removed, hashes, where = [], [], 0, 0, ""
+    _leaves(_read_json(old), "$", old_leaves)
+    _leaves(_read_json(new), "$", new_leaves)
+    before, after, removed, hashes, others, where = [], [], 0, 0, 0, ""
+    gone: Counter = Counter()
+    added = Counter(v for k, v in new_leaves.items()
+                    if k not in old_leaves and type(v) in (int, float))
     for key, value in old_leaves.items():
         numeric = type(value) in (int, float)
         if key not in new_leaves:
-            removed += numeric
+            others += type(value) is bool
+            if numeric:
+                gone[value] += 1
             continue
         other = new_leaves[key]
         if numeric and type(other) in (int, float):
@@ -227,17 +292,32 @@ def _compare_json(path: str, old: bytes, new: bytes) -> list:
         elif isinstance(value, str) and _HASH.match(value) and value != other:
             hashes += 1
             where = where or key
-    if not (before or removed or hashes):
+        elif type(other) is not type(value) or other != value:
+            if type(value) is bool or value is None and _is_answer(other) or (
+                isinstance(value, str) and _number(value) is not None
+                and (not isinstance(other, str) or _number(value) != _number(other))
+            ):
+                others += 1
+                where = where or key
+    if not gone - added:
+        gone = Counter()  # keys were renamed or moved; every number is still there
+    if not (before or removed or hashes or others or gone):
         return []
     notes = []
+    if gone:
+        notes.append(f"{gone.total()} number(s) under keys that are no longer there")
+    replaced = 0 < gone.total() <= added.total() and not (before or removed or hashes or others)
     if before:
         notes.append(describe_change(before, after) + f"; first at {where}")
     if removed:
-        notes.append(f"{removed} number(s) removed or replaced by text")
+        notes.append(f"{removed} number(s) replaced by text or nothing")
     if hashes:
         notes.append(f"{hashes} stored hash(es) changed")
+    if others:
+        notes.append(f"{others} true/false, empty or quoted value(s) changed")
     return [_finding(path, 0, f"{len(old_leaves)} values", f"{len(new_leaves)} values",
-                     "; ".join(notes))]
+                     "; ".join(notes),
+                     explained="the file was laid out anew under other keys" if replaced else "")]
 
 
 _DTYPES = {"f2": "e", "f4": "f", "f8": "d", "i1": "b", "i2": "h", "i4": "i", "i8": "q",

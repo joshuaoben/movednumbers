@@ -45,6 +45,7 @@ class Tolerance:
     text: str
     line: int
     args: dict  # parameter name -> expression node
+    open: str = ""  # a ``**settings`` argument that could not be read
 
 
 @dataclass
@@ -76,6 +77,7 @@ class Skip:
     condition: str
     line: int
     text: str
+    always: bool = False  # nothing in the test runs before or around it
 
 
 @dataclass
@@ -93,6 +95,8 @@ class Scope:
     parent: "Scope | None"
     constants: dict = field(default_factory=dict)  # name -> [(node, line)]
     params: dict = field(default_factory=dict)  # name -> [nodes] from parametrize
+    arguments: tuple = ()
+    text: str = ""  # the whole function, decorators included
 
     def lookup(self, name: str):
         scope = self
@@ -117,9 +121,13 @@ class Inventory:
     tolerance_names: set = field(default_factory=set)
     digit_names: set = field(default_factory=set)
     expected_names: set = field(default_factory=set)
+    opening_calls: set = field(default_factory=set)
     input_names: set = field(default_factory=set)  # names handed to the code under test
     arithmetic_names: set = field(default_factory=set)
-    other_numbers: dict = field(default_factory=dict)  # scope -> [numbers outside expectations]
+    other_numbers: dict = field(default_factory=dict)  # scope -> numbers outside expectations
+    other_words: dict = field(default_factory=dict)  # scope -> short strings outside expectations
+    helpers: dict = field(default_factory=dict)  # scope -> names of functions it calls
+    imports: dict = field(default_factory=dict)  # name -> last part of the module it comes from
 
 
 def collect(source: str) -> Inventory:
@@ -145,6 +153,12 @@ def _walk_scope(inventory: Inventory, node, scope: Scope, decorators) -> None:
 
     for decorator in decorators:
         _decorator(inventory, scope, decorator)
+
+    body = [s for s in node.body if not (
+        isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant)
+    )]
+    if body and isinstance(body[0], ast.Expr):
+        inventory.opening_calls.add(id(body[0].value))
 
     for item in statements:
         if isinstance(item, ast.Call):
@@ -176,6 +190,8 @@ def _walk_scope(inventory: Inventory, node, scope: Scope, decorators) -> None:
         inner = Scope(qualified, scope)
         if not isinstance(child, ast.ClassDef):
             _defaults(inner, child)
+            inner.arguments = tuple(a.arg for a in child.args.posonlyargs + child.args.args)
+            inner.text = src(child)
         for decorator in child.decorator_list:
             _parametrize_values(inventory, scope, inner, decorator)
         _walk_scope(inventory, child, inner, child.decorator_list)
@@ -185,6 +201,12 @@ def _use(names: set, scope: Scope, name: str) -> None:
     """Record that ``name``, as seen from ``scope``, is used in a particular way."""
     if "." in name:
         names.add(("*", name))
+        owner, _, plain = name.partition(".")
+        while owner in ("self", "cls") and scope.parent is not None:
+            scope = scope.parent
+            if plain in scope.constants:  # set in the body of the test class
+                names.add((scope.name, plain))
+                break
         return
     while scope is not None:
         if name in scope.constants or name in scope.params:
@@ -193,14 +215,24 @@ def _use(names: set, scope: Scope, name: str) -> None:
         scope = scope.parent
 
 
+def _use_value(names: set, scope: Scope, node: ast.AST) -> None:
+    """Record how a plain name, or a value kept on the test class, is used."""
+    if isinstance(node, ast.Name):
+        _use(names, scope, node.id)
+    elif isinstance(node, ast.Attribute) and dotted(node).startswith(("self.", "cls.")):
+        _use(names, scope, dotted(node))
+
+
+_ONLY_LOOKS = {"assertTrue", "len", "print", "isnan", "isinf", "isfinite", "isinstance"}
+
+
 def _inputs(inventory: Inventory, scope: Scope, node: ast.Call) -> None:
     name = callee(node)
-    if name in _CHECK_CALLS or name in WRAPPERS or name in ("assertTrue", "len", "print"):
+    if name in _CHECK_CALLS or name in WRAPPERS or name in _ONLY_LOOKS:
         return
     keywords = [k.value for k in node.keywords if k.arg not in ("desired", "expected")]
     for value in [*node.args, *keywords]:
-        if isinstance(value, ast.Name):
-            _use(inventory.input_names, scope, value.id)
+        _use_value(inventory.input_names, scope, value)
 
 
 def _factors(node):
@@ -322,6 +354,10 @@ def _is_skip_name(name: str) -> bool:
 
 
 def _skip_mark(inventory, scope: Scope, node, line: int, row_label: str = "") -> None:
+    if isinstance(node, ast.Name) and not _is_skip_name(node.id):
+        held = (scope.lookup(node.id) or [None])[-1]
+        if held is not None and not isinstance(held, ast.Name):
+            node = held  # ``slow = pytest.mark.skip`` used as ``@slow``
     target = node.func if isinstance(node, ast.Call) else node
     name = dotted(target)
     if not name or not _is_skip_name(name):
@@ -342,7 +378,8 @@ def _skip_mark(inventory, scope: Scope, node, line: int, row_label: str = "") ->
         condition = ", ".join(args)
     if row_label:
         name = f"{name} on row ({row_label})"
-    inventory.skips.append(Skip(scope.name, name, condition, line, src(node)))
+    always = not condition and not row_label
+    inventory.skips.append(Skip(scope.name, name, condition, line, src(node), always))
 
 
 def _is_message(node) -> bool:
@@ -395,8 +432,7 @@ def _equality(inventory, scope, left, right, statement, handled) -> None:
         handled.add(id(approx))
         _call(inventory, scope, approx, actual=src(other), handled=handled)
     for side in (left, right):
-        if isinstance(side, ast.Name):
-            _use(inventory.expected_names, scope, side.id)
+        _use_value(inventory.expected_names, scope, side)
     _expectation(
         inventory, scope, "assert ==", approx is None, left, right, statement.lineno, src(statement)
     )
@@ -428,7 +464,8 @@ def _bound(inventory, scope, left, right, upper: bool, statement) -> None:
             re.search(r"\babs\(|\bfabs\(|\babsolute\(|\bnorm\(|err|diff|resid", text)
         )
         named = tolerance_like and isinstance(limit, ast.Name)
-        if not (named or _is_limit(limit)) or _is_limit(expr):
+        plain = _is_plain_number(limit) and not _is_plain_number(expr)
+        if not plain and (not (named or _is_limit(limit)) or _is_limit(expr)):
             continue
         if isinstance(limit, ast.Name):
             _use(inventory.tolerance_names, scope, limit.id)
@@ -438,6 +475,17 @@ def _bound(inventory, scope, left, right, upper: bool, statement) -> None:
         if tolerance_like:
             _difference(inventory, scope, expr, statement)
         return
+
+
+def _is_plain_number(node) -> bool:
+    """Whether an expression is built from written numbers alone."""
+    if isinstance(node, ast.Constant):
+        return type(node.value) in (int, float)
+    if isinstance(node, ast.UnaryOp):
+        return _is_plain_number(node.operand)
+    if isinstance(node, ast.BinOp):
+        return _is_plain_number(node.left) and _is_plain_number(node.right)
+    return False
 
 
 def _is_limit(node) -> bool:
@@ -479,7 +527,8 @@ def _call(inventory, scope, node: ast.Call, actual: str = "", handled=None) -> N
     ):
         condition = src(node.args[0]) if name == "importorskip" and node.args else ""
         inventory.skips.append(
-            Skip(scope.name, f"{full}()", condition, node.lineno, src(node))
+            Skip(scope.name, f"{full}()", condition, node.lineno, src(node),
+                 id(node) in inventory.opening_calls)
         )
         return
     if name == "SkipTest":
@@ -487,10 +536,14 @@ def _call(inventory, scope, node: ast.Call, actual: str = "", handled=None) -> N
         return
 
     for keyword in node.keywords:
-        if keyword.arg in ("desired", "expected") and isinstance(keyword.value, ast.Name):
-            _use(inventory.expected_names, scope, keyword.value.id)
+        if keyword.arg in ("desired", "expected"):
+            _use_value(inventory.expected_names, scope, keyword.value)
+
+    if name == "approx" and node.args:
+        _use_value(inventory.expected_names, scope, node.args[0])
 
     args = _tolerance_args(node, name, full)
+    unread = _shared_settings(scope, node, name, args)
     is_family = name in _APPROX_CALLS or name == "approx"
     if args or is_family:
         if not actual:
@@ -502,13 +555,13 @@ def _call(inventory, scope, node: ast.Call, actual: str = "", handled=None) -> N
         ]
         anchor_parts += [
             f"{k.arg}={src(k.value)}" for k in node.keywords
-            if k.arg not in args and k.arg not in ("err_msg", "msg", "reason")
+            if k.arg and k.arg not in args and k.arg not in ("err_msg", "msg", "reason")
         ]
         if name == "approx":
             anchor_parts.append(f"against {actual}")
         inventory.tolerances.append(
             Tolerance(scope.name, _family(name, full), " | ".join(anchor_parts), actual,
-                      src(node), node.lineno, args)
+                      src(node), node.lineno, args, unread)
         )
         for parameter, value in args.items():
             for used in _factors(value):
@@ -537,8 +590,7 @@ def _check_call(inventory, scope, node, name, handled) -> None:
             operands.append(keywords[key])
     if len(operands) != 2:
         return
-    if isinstance(operands[1], ast.Name):
-        _use(inventory.expected_names, scope, operands[1].id)
+    _use_value(inventory.expected_names, scope, operands[1])
     exact = name in _EXACT_CALLS or name == "xp_assert_equal"
     _expectation(inventory, scope, name, exact, operands[0], operands[1], node.lineno, src(node))
 
@@ -594,26 +646,92 @@ def _tolerance_args(node: ast.Call, name: str, full: str) -> dict:
     return found
 
 
+def _shared_settings(scope: Scope, node: ast.Call, name: str, args: dict) -> str:
+    """Read tolerances passed as ``**settings``, and return what could not be read."""
+    unread = ""
+    for keyword in node.keywords:
+        if keyword.arg is not None:
+            continue
+        value = keyword.value
+        if isinstance(value, ast.Name):
+            value = (scope.lookup(value.id) or [None])[-1]
+        pairs = _settings(value)
+        if pairs is None:
+            unread = "**" + src(keyword.value)
+            continue
+        call = ast.Call(func=node.func, args=[],
+                        keywords=[ast.keyword(arg=k, value=v) for k, v in pairs.items()])
+        for key, given in _tolerance_args(call, name, "").items():
+            args.setdefault(key, given)
+    return unread
+
+
+def _settings(node) -> dict | None:
+    if isinstance(node, ast.Dict) and all(
+        isinstance(k, ast.Constant) and isinstance(k.value, str) for k in node.keys
+    ):
+        return {k.value: v for k, v in zip(node.keys, node.values)}
+    if (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict"
+        and not node.args and all(k.arg for k in node.keywords)
+    ):
+        return {k.arg: k.value for k in node.keywords}
+    return None
+
+
 def _setup_numbers(inventory, scope: Scope, statements) -> None:
     """Numbers in a scope that set a test up rather than judge its result."""
-    everything = Counter(
-        repr(n.value) for n in statements
-        if isinstance(n, ast.Constant) and type(n.value) in (int, float)
-    )
-    judged: Counter = Counter()
-    for check in inventory.checks:
-        if check.scope == scope.name:
-            judged.update(repr(v) for v in numbers(check.expected))
-    for tolerance in inventory.tolerances:
-        if tolerance.scope == scope.name:
-            for value in tolerance.args.values():
-                judged.update(repr(v) for v in numbers(value))
-    for bound in inventory.bounds:
-        if bound.scope == scope.name:
-            judged.update(repr(v) for v in numbers(bound.node))
+    judging = [c.expected for c in inventory.checks if c.scope == scope.name]
+    judging += [v for t in inventory.tolerances if t.scope == scope.name for v in t.args.values()]
+    judging += [b.node for b in inventory.bounds if b.scope == scope.name]
     for name, bound_values in scope.constants.items():
-        judges = (scope.name, name) in inventory.tolerance_names or "tol" in name.lower()
-        if judges or is_expected_name(name):
-            for value, _ in bound_values:
-                judged.update(repr(v) for v in numbers(value))
-    inventory.other_numbers[scope.name] = everything - judged
+        mark = (scope.name, name)
+        if (
+            is_expected_name(name)
+            or "tol" in name.lower()
+            or mark in inventory.tolerance_names
+        ):
+            judging += [value for value, _ in bound_values]
+        elif mark in inventory.expected_names and mark not in inventory.input_names:
+            # ``r = f(10)`` is a result, and its 10 an input; ``r = -4.25`` is an answer.
+            judging += [
+                value for value, _ in bound_values
+                if all(callee(n) in WRAPPERS for n in ast.walk(value) if isinstance(n, ast.Call))
+            ]
+    # Counted by place in the source, so a sign, a sum or a list around a number changes nothing.
+    judged = {id(n) for node in judging if node is not None for n in ast.walk(node)}
+    inventory.other_numbers[scope.name] = Counter(
+        repr(n.value) for n in statements
+        if isinstance(n, ast.Constant) and type(n.value) in (int, float) and id(n) not in judged
+    )
+    judged |= {
+        id(n) for s in statements for part in _messages(s) for n in ast.walk(part)
+    }
+    inventory.other_words[scope.name] = Counter(
+        n.value for n in statements
+        if isinstance(n, ast.Constant) and type(n.value) is str and id(n) not in judged
+        and " " not in n.value
+    )
+    group = scope.name.rpartition(".")[0]
+    called = set()
+    for item in statements:
+        if isinstance(item, ast.ImportFrom):
+            for alias in item.names:
+                module = (item.module or "").rpartition(".")[2]
+                inventory.imports[alias.asname or alias.name] = (module, alias.name)
+        if isinstance(item, ast.Call):
+            if isinstance(item.func, ast.Name):
+                called.add(item.func.id)
+            elif src(item.func).startswith("self.") and group:
+                called.add(f"{group}.{src(item.func)[5:]}")
+    inventory.helpers[scope.name] = called
+
+
+def _messages(node) -> list:
+    """The parts of a statement that are read by people and change no result."""
+    if isinstance(node, ast.Assert):
+        return [node.msg] if node.msg else []
+    if isinstance(node, ast.Call):
+        return [k.value for k in node.keywords
+                if k.arg in ("msg", "err_msg", "reason", "match", "id", "ids")]
+    return []

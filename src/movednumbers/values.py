@@ -234,6 +234,36 @@ def unwrap(node: ast.AST) -> ast.AST:
         return node
 
 
+def _written(node: ast.AST) -> list:
+    """The numbers of a literal as (value, digits after the point), in order."""
+    found = []
+    for n in ast.walk(node):
+        if isinstance(n, ast.Constant) and type(n.value) in (int, float):
+            text = repr(n.value)
+            if "e" in text or "." not in text:
+                return []
+            found.append((n.value, len(text.split(".")[1])))
+    return found
+
+
+def refines(old_node: ast.AST, new: list, within: float = 1e-5) -> bool:
+    """Whether each new number is the old one written with more digits.
+
+    It must round back to the old one and differ by less than ``within``,
+    so ``3.14`` becoming ``3.1449`` is still a moved answer.
+    """
+    old, signed = _written(old_node), numbers(old_node)
+    if not old or not len(old) == len(signed) == len(new):
+        return False
+    if any((a < 0) != (b < 0) for a, b in zip(signed, new)):
+        return False
+    return all(
+        isinstance(b, float) and round(abs(b), digits) == abs(a)
+        and abs(abs(b) - abs(a)) <= within * abs(a)
+        for (a, digits), b in zip(old, new) if a != b
+    )
+
+
 def same_numbers(a: list, b: list) -> bool:
     if len(a) != len(b):
         return False
@@ -248,6 +278,9 @@ def describe_change(old: list, new: list) -> str:
     worst = 0.0
     for x, y in moved:
         scale = max(abs(x), abs(y))
-        if scale and math.isfinite(scale):
-            worst = max(worst, abs(x - y) / scale)
+        try:
+            if scale and math.isfinite(scale):
+                worst = max(worst, abs(x - y) / scale)
+        except OverflowError:  # integers too long for a float
+            worst = max(worst, float(abs(x - y) * 1000 // scale) / 1000)
     return f"{len(moved)} of {len(old)} number(s) moved, largest relative change {worst:.3g}"
