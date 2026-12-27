@@ -80,6 +80,8 @@ Of its reports, 99 were drawn at random, up to 20 of each kind, and checked agai
 | Skips | 11 of 20 |
 | All | 73 of 99 |
 
+Weighted by how often each kind occurs, about two reports in three are right overall, and nearly nine in ten about tolerances and limits.
+
 The usual mistakes are a skip condition rewritten with the same meaning, a reference file moved into an archive, and an answer that changed because its input did. Of 16 reports checked from the second list, 4 belonged on the first.
 
 In a separate test, 204 numbers in the tests and reference data of the same projects were moved on purpose. 190 were reported and 2 went to the second list. Of the other 12, 11 set up a test and are not its answer, and one was a real miss: an expected array in a `parametrize` row. None of 122 harmless edits raised a report.
