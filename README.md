@@ -53,11 +53,11 @@ When the inputs of a test change together with its answer, the finding says so, 
 
 ## Tried on real history
 
-The tool was run on the public history of [SciPy](https://github.com/scipy/scipy) (up to `0fa3c5476`), [Astropy](https://github.com/astropy/astropy) (up to `859c5de84`) and [lmfit-py](https://github.com/lmfit/lmfit-py) (up to `6d26a15`) in December 2026. No maintainer of those projects was involved and none of their code was run.
+The tool was run on the public history of [SciPy](https://github.com/scipy/scipy) (up to `0fa3c5476`), [Astropy](https://github.com/astropy/astropy) (up to `859c5de84`) and [lmfit-py](https://github.com/lmfit/lmfit-py) (up to `6d26a15`) in December 2026.
 
 **Volume.** On the 1,200 newest non-merge commits of each, 3,600 in all, it raised 453 findings in 137 commits and failed on none. 283 findings are new or changed skips. The other 170, in 54 commits, are tolerances, expected values, assertion limits and reference data. 17 files were reported as unreadable, each with a syntax error in one of its two versions.
 
-**Accuracy.** 64 findings were drawn by a fixed random seed from 1,800 commits that had played no part in development (up to 15 of each kind, at most 3 from one commit) and each was read against its commit. 52 correctly described a change in what the test accepts and 12 were wrong. Some of the 52 are of little interest, such as a skip added only for a new array backend.
+**Accuracy.** 64 findings were drawn by a fixed random seed from 1,800 commits that had played no part in development (up to 15 of each kind, at most 3 from one commit) and each was read against its commit. 52 correctly described a change in what the test accepts and 12 were wrong.
 
 | Kind | Right |
 | --- | --- |
