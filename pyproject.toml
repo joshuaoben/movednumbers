@@ -9,7 +9,7 @@ description = "Report changes in a git diff that move a scientific result's expe
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
-authors = [{ name = "Joshua Olonade" }]
+authors = [{ name = "Joshua Olonade" }, { name = "Bukunmi Adisa" }]
 dependencies = []
 
 [project.urls]

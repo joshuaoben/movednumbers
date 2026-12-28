@@ -94,4 +94,4 @@ python3 -m unittest
 
 ## Licence
 
-Apache-2.0. Copyright 2026 Joshua Olonade and the movednumbers contributors.
+Apache-2.0. Copyright 2026 Joshua Olonade, Bukunmi Adisa and the movednumbers contributors.
