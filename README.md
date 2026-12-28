@@ -17,7 +17,7 @@ movednumbers --all                # count the second list described below
 movednumbers --format json main..HEAD
 ```
 
-Exit status is 0 when nothing is found, 1 when there are findings (`--exit-zero` turns that into 0) and 2 when something could not be checked. A new file that git does not track yet has no earlier version and is not examined.
+Exit status is 0 when nothing is found, 1 when there are findings (`--exit-zero` turns that into 0) and 2 when something could not be checked. A new file that git does not track yet has no earlier version and is not examined. The tool never downloads anything, so in a partial clone a file git has not fetched yet is listed as not checked; use a full clone.
 
 Each finding gives the file, line, old value, new value, direction and the reason it matters. The direction is `looser`, `changed`, `disabled`, or `unknown` when the value cannot be worked out without running the code.
 
