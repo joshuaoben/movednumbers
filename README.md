@@ -6,10 +6,10 @@ It compares the Python syntax trees before and after the change, so it follows a
 
 ## Use
 
-It is not published to a package index. From a checkout:
+It is not on a package index yet, so install it from this repository:
 
 ```sh
-pip install .
+pip install git+https://github.com/joshuaoben/movednumbers
 movednumbers                      # working tree against HEAD
 movednumbers --staged             # what is about to be committed
 movednumbers main...HEAD          # a branch since it left main
@@ -64,7 +64,7 @@ Several tools read a change and flag weakened tests, and some go further than th
 
 What this tool adds is the numbers. In December 2026, among 17 such tools tried on small examples, none compared the numbers inside a regenerated reference file to say how far they moved, and none, without running the code, followed both tolerances and expected values held in named constants. It works well beside any of them.
 
-[Plainwing](https://www.npmjs.com/package/plainwing) is a source-available tool that I co-own, which checks an agent's claims by rerunning tests and planting faults. This project is separate and shares no code with it.
+[Plainwing](https://www.npmjs.com/package/plainwing) is a source-available tool from one of the same authors, which checks an agent's claims by rerunning tests and planting faults. This project is separate and shares no code with it.
 
 ## Tried on real history
 
@@ -94,4 +94,4 @@ python3 -m unittest
 
 ## Licence
 
-Apache-2.0. Copyright 2026 Joshua Olonade.
+Apache-2.0. Copyright 2026 Joshua Olonade and the movednumbers contributors.

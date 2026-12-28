@@ -12,6 +12,9 @@ license = { text = "Apache-2.0" }
 authors = [{ name = "Joshua Olonade" }]
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/joshuaoben/movednumbers"
+
 [project.scripts]
 movednumbers = "movednumbers.cli:main"
 
